@@ -1,0 +1,29 @@
+### Переменные окружения
+@host = http://localhost:5000
+@task_id = {{task_create.response.body.task_id}}
+@file_name = {{task_id}}.png
+
+
+### 1) POST /upscale (multipart/form-data)
+# В VSCode REST Client файл указывается через < ./path/to/file
+# Убедись, что lama_300px.png лежит рядом с этим .http файлом (или поправь путь)
+# @name task_create
+POST {{host}}/upscale
+Content-Type: multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW
+
+------WebKitFormBoundary7MA4YWxkTrZu0gW
+Content-Disposition: form-data; name="file"; filename="lama_300px.png"
+Content-Type: image/png
+
+< ./lama_300px.png
+------WebKitFormBoundary7MA4YWxkTrZu0gW--
+
+
+### 2) GET /tasks/<task_id> (статус)
+GET {{host}}/tasks/{{task_id}}?wait=3
+
+### 3) GET /processed/<file> (скачать результат)
+# REST Client покажет бинарь в ответе; чтобы сохранить - удобнее curl/PowerShell,
+# но для проверки 200 OK этого достаточно.
+GET {{host}}/processed/{{file_name}}
+

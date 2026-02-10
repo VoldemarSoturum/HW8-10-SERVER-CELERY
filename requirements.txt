@@ -1,0 +1,9 @@
+flask
+celery
+redis
+gunicorn
+
+opencv-contrib-python
+opencv-python
+
+pytest

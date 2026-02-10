@@ -1,0 +1,93 @@
+# docker-compose.yml
+#
+# Docker Compose файл, который поднимает все компоненты сервиса апскейлинга:
+# - Redis (broker/backends/хранилище байтов)
+# - web (Flask API под gunicorn)
+# - worker (Celery воркер для апскейла)
+# - tests (контейнер для запуска тестов)
+
+services:
+  # -------------------------
+  # Redis: единая точка для
+  # 1) broker Celery (очередь задач)
+  # 2) result backend Celery (статусы/результаты)
+  # 3) storage (upload:<id>, processed:<id>)
+  # -------------------------
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"     # пробрасываем порт наружу (удобно для отладки с хоста)
+
+  # -------------------------
+  # web: Flask API
+  # Поднимается из Dockerfile (build: .)
+  # -------------------------
+  web:
+    build: .
+    environment:
+      # Redis DB 0 для "боевого" режима API/worker
+      - REDIS_URL=redis://redis:6379/0
+
+      # Путь к модели внутри контейнера (в образе файл лежит в /app/EDSR_x2.pb)
+      - MODEL_PATH=/app/EDSR_x2.pb
+    ports:
+      - "5000:5000"     # API доступно на http://localhost:5000
+    depends_on:
+      - redis           # web стартует после redis (не ждёт готовности, но контейнер будет поднят)
+
+  # -------------------------
+  # worker: Celery воркер
+  # Выполняет тяжёлую часть — апскейл через модель OpenCV dnn_superres
+  # -------------------------
+  worker:
+    build: .
+    environment:
+      # Та же Redis DB 0, что и у web (чтобы web и worker работали с одними ключами)
+      - REDIS_URL=redis://redis:6379/0
+      - MODEL_PATH=/app/EDSR_x2.pb
+
+      # "Latency mode": хотим ускорять одну картинку максимально,
+      # поэтому у Celery concurrency=1 (одна задача за раз),
+      # а параллельность отдаём OpenCV через внутренние потоки.
+      - OPENCV_THREADS=8
+
+      # Отладочные/производительные флаги для upscale.py:
+      # UPSCALER_PROFILE=1 -> печатает тайминги decode/upscale/encode в логи воркера
+      # PNG_COMPRESSION=1  -> уменьшает сжатие PNG (быстрее кодирование, файл чуть больше)
+      - UPSCALER_PROFILE=1
+      - PNG_COMPRESSION=1
+
+    # Команда запуска Celery воркера:
+    # -A app.celery_worker.celery  -> Celery-инстанс берётся из app/celery_worker.py (переменная celery)
+    # --concurrency=1              -> один процесс-воркер (под latency режим)
+    command: ["celery", "-A", "app.celery_worker.celery", "worker", "-l", "info", "--concurrency=1"]
+    depends_on:
+      - redis
+
+  # -------------------------
+  # tests: отдельный сервис для запуска тестов в контейнере
+  # По умолчанию запускает только быстрые тесты (not slow)
+  # -------------------------
+  tests:
+    build: .
+    environment:
+      # Чтобы импорт "from app import create_app" работал стабильно внутри контейнера
+      - PYTHONPATH=/app
+
+      # ВАЖНО: отдельная Redis DB 15 для тестов,
+      # потому что в conftest.py есть flushdb() до/после каждого теста.
+      - REDIS_URL=redis://redis:6379/15
+
+      # Путь к модели всё равно задаём, хотя быстрые тесты мокают апскейл
+      - MODEL_PATH=/app/EDSR_x2.pb
+
+      # Включаем eager mode:
+      # задачи Celery выполняются синхронно, без отдельного воркера.
+      # Это делает тесты быстрыми и стабильными.
+      - CELERY_TASK_ALWAYS_EAGER=1
+      - CELERY_TASK_STORE_EAGER_RESULT=1
+
+    # По умолчанию прогоняем быстрые тесты (исключаем @pytest.mark.slow)
+    command: ["pytest", "-q", "-m", "not slow"]
+    depends_on:
+      - redis
